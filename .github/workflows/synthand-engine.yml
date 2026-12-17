@@ -1,0 +1,89 @@
+# Synthand fork: build the engine (terminator-mcp-agent) for Windows x64 and ARM64, run the
+# fast-window tests, smoke-test it, and publish both zips as a GitHub release
+# (synthand-engine-<short sha>). The zips are named like upstream's, so the Synthand
+# installer only changes the download URL. Nothing is published to npm or PyPI.
+name: Synthand engine build
+
+on:
+  push:
+    branches:
+      - "synthand-*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        settings:
+          - host: windows-latest
+            target: x86_64-pc-windows-msvc
+            arch: x64
+          - host: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            arch: arm64
+    name: build ${{ matrix.settings.arch }}
+    runs-on: ${{ matrix.settings.host }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.settings.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: synthand-${{ matrix.settings.target }}
+
+      - name: Fast-window tests
+        run: cargo test -p terminator-rs --lib fast_windows --target ${{ matrix.settings.target }} -- --nocapture
+
+      - name: Build engine
+        run: cargo build --release -p terminator-mcp-agent --target ${{ matrix.settings.target }}
+
+      - name: Smoke test (health)
+        shell: pwsh
+        run: |
+          $exe = "target/${{ matrix.settings.target }}/release/terminator-mcp-agent.exe"
+          $p = Start-Process -FilePath $exe -ArgumentList "-t", "http", "--port", "3999" -PassThru
+          Start-Sleep -Seconds 10
+          try {
+            $r = Invoke-WebRequest -Uri http://localhost:3999/health -UseBasicParsing
+            if ($r.StatusCode -ne 200) { throw "health returned $($r.StatusCode)" }
+            Write-Host "health ok"
+          } finally {
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force release | Out-Null
+          Copy-Item "target/${{ matrix.settings.target }}/release/terminator-mcp-agent.exe" release/
+          Compress-Archive -Path release/terminator-mcp-agent.exe -DestinationPath "terminator-mcp-agent-win32-${{ matrix.settings.arch }}-msvc.zip" -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engine-${{ matrix.settings.arch }}
+          path: terminator-mcp-agent-win32-${{ matrix.settings.arch }}-msvc.zip
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="synthand-engine-${GITHUB_SHA::7}"
+          gh release create "$tag" dist/*.zip -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Synthand engine ${GITHUB_SHA::7}" \
+            --notes "Terminator v0.24.32 (MIT, mediar-ai) with Synthand's fast window lookup. Built from ${GITHUB_REF_NAME} @ ${GITHUB_SHA}." \
+            --prerelease

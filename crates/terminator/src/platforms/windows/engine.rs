@@ -1359,6 +1359,29 @@ impl AccessibilityEngine for WindowsEngine {
                     process_name
                 );
 
+                // Synthand fork: the process's windows from Win32 (fast); the root find_all
+                // below can stall ~60 s on some machines. An empty name keeps the old path.
+                if !process_name.trim().is_empty() {
+                    let fast: Vec<UIElement> = super::fast_windows::windows_for_process(process_name)
+                        .into_iter()
+                        .filter_map(|w| self.automation.0.element_from_handle(w.hwnd.into()).ok())
+                        .map(|ele| {
+                            UIElement::new(Box::new(WindowsUIElement {
+                                element: ThreadSafeWinUIElement(Arc::new(ele)),
+                                engine: None,
+                            }))
+                        })
+                        .collect();
+                    if !fast.is_empty() {
+                        info!(
+                            "[FAST_WINDOWS] Selector::Process found {} window(s) for '{}'",
+                            fast.len(),
+                            process_name
+                        );
+                        return Ok(fast);
+                    }
+                }
+
                 // Get root element
                 let root_ele = self.get_root_element_with_retry().map_err(|e| {
                     warn!("[CRASH_DEBUG] get_root_element_with_retry failed: {:?}", e);
@@ -3833,6 +3856,25 @@ impl AccessibilityEngine for WindowsEngine {
             "Getting window tree for PID: {} and title: {:?} with config: {:?}",
             pid, title, config
         );
+        // Synthand fork: take the process's windows straight from Win32 and ask UI Automation
+        // only for those (fast); the desktop-wide matcher below can stall ~60 s on some machines.
+        let mut pid_matching_windows = Vec::new();
+        for w in super::fast_windows::windows_for_pid(pid) {
+            match self.automation.0.element_from_handle(w.hwnd.into()) {
+                Ok(el) => {
+                    let name = el.get_name().unwrap_or_else(|_| "Unknown".to_string());
+                    pid_matching_windows.push((el, name));
+                }
+                Err(e) => debug!("element_from_handle failed for 0x{:X}: {}", w.hwnd, e),
+            }
+        }
+        if !pid_matching_windows.is_empty() {
+            info!(
+                "[FAST_WINDOWS] {} window(s) for PID {} without a desktop scan",
+                pid_matching_windows.len(),
+                pid
+            );
+        } else {
         let root_ele_os = self.get_root_element_with_retry().map_err(|e| {
             error!("Failed to get root element: {}", e);
             AutomationError::PlatformError(format!("Failed to get root element: {e}"))
@@ -3868,7 +3910,6 @@ impl AccessibilityEngine for WindowsEngine {
         );
 
         // Filter windows by process ID first
-        let mut pid_matching_windows = Vec::new();
         let mut window_debug_info = Vec::new(); // For debugging
 
         for window in windows {
@@ -3894,6 +3935,7 @@ impl AccessibilityEngine for WindowsEngine {
                 "No windows found for process ID {pid}. Available windows: {window_debug_info:?}"
             )));
         }
+        } // end of the UI Automation fallback
 
         info!(
             "Found {} windows for PID: {}",
@@ -3949,14 +3991,10 @@ impl AccessibilityEngine for WindowsEngine {
         );
 
         // Get application name from process using sysinfo (efficient single lookup)
-        let application_name = {
-            use sysinfo::{ProcessesToUpdate, System};
-            let mut system = System::new();
-            system.refresh_processes(ProcessesToUpdate::All, true);
-            system
-                .process(sysinfo::Pid::from_u32(pid))
-                .map(|p| p.name().to_string_lossy().to_string())
-        };
+        // Synthand fork: one Toolhelp lookup instead of refreshing every process on the machine
+        let application_name = get_process_name_by_pid(pid as i32)
+            .ok()
+            .map(|n| format!("{n}.exe"));
 
         // Try the new CACHED tree building approach first (30-50x faster)
         // Falls back to the old recursive approach if caching fails

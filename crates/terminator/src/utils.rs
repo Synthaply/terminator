@@ -39,6 +39,13 @@ pub fn normalize(s: &str) -> String {
 pub fn find_pid_for_process(desktop: &Desktop, process_name: &str) -> Result<u32, AutomationError> {
     use sysinfo::{ProcessesToUpdate, System};
 
+    // Synthand fork: ask Win32 for the app's window first (milliseconds); the UI Automation
+    // scan below can stall ~60 s on some machines.
+    #[cfg(target_os = "windows")]
+    if let Some(pid) = crate::platforms::windows::fast_windows::pid_for_process(process_name) {
+        return Ok(pid);
+    }
+
     let apps = desktop.applications()?;
     let mut system = System::new();
     system.refresh_processes(ProcessesToUpdate::All, true);
