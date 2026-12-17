@@ -275,8 +275,17 @@ impl WindowsUIElement {
         // Execute action
         action_fn(self)?;
 
-        // Brief stabilization delay
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        // Brief stabilization delay.
+        // Synthand fork: TERMINATOR_ACTION_SETTLE_MS overrides the 200 ms (0 = none). The pause
+        // only feeds the before/after comparison in the action result; callers that check the
+        // screen themselves (the Synthand agent) don't need it on every click and type.
+        let settle_ms: u64 = std::env::var("TERMINATOR_ACTION_SETTLE_MS")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(200);
+        if settle_ms > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(settle_ms));
+        }
 
         // Capture post-state
         let post_state = self.capture_state();
