@@ -501,9 +501,17 @@ pub async fn maybe_attach_tree(
     }
 
     // Add delay for UI to stabilize (same as ui_diff_before_after mode)
-    // This ensures we capture the tree after animations/transitions complete
-    tracing::info!("[PERF] ui_settle_delay (maybe_attach_tree): 1500ms");
-    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    // This ensures we capture the tree after animations/transitions complete.
+    // Synthand fork: TERMINATOR_TREE_SETTLE_MS overrides the 1500 ms (0 = none); callers that
+    // poll for the state they need (the Synthand agent) don't need a fixed pause on every read.
+    let settle_ms: u64 = std::env::var("TERMINATOR_TREE_SETTLE_MS")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(1500);
+    tracing::info!("[PERF] ui_settle_delay (maybe_attach_tree): {}ms", settle_ms);
+    if settle_ms > 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(settle_ms)).await;
+    }
 
     // Only proceed if we have a PID
     let pid = match pid_opt {
